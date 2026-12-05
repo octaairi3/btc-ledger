@@ -1,0 +1,41 @@
+# Strategy
+
+Slow trend-following on BTC-quoted 15-minute candles, built for a score of
+`final BTC x (1 - worst drawdown)`: the drawdown term makes downside
+protection worth more than extra upside, so every parameter below was chosen
+for robustness across regimes rather than for the best practice-window score.
+
+## Rules
+
+- Per asset (ETH, SOL, RAY vs BTC): EMA(8) and EMA(48) on closes.
+- **Enter** long with 25% of total holdings when EMA8 > EMA48 x 1.004, after a
+  48-step warmup, only while total exposure is under 70% of equity and the
+  equity drawdown from its running peak is under 4%.
+- **Exit** the whole position when EMA8 < EMA48 x 0.996 and the position is at
+  least 8 steps old (the minimum hold stops fee churn in sideways chop), or
+  immediately when equity drawdown reaches 7%.
+- **One-trade fallback:** if nothing has filled by step 200, buy 20% once and
+  sell it again after 2 steps unless the trend is up — the rules require at
+  least one filled trade to take a prize.
+
+## Why these parameters
+
+A sweep of 63 configurations (EMA pairs x bands x sizes) was scored on the
+practice window, its two halves, its four quarters, and a time-reversed copy
+of the window as a downtrend proxy. Fast configurations win the rising
+practice window but bleed in the reversed one; the chosen configuration
+(8/48, 25%, band 0.004) was the most robust: practice score 1.013, worst
+window 0.981, reversed window 0.985, 9 trades, max drawdown 2.04%. Perturbing
+the EMA lengths by +/-50% keeps the worst window at or above 0.981, so the
+parameters are not knife-edge. The drawdown guard never binds on the practice
+window (max drawdown ~2%); it is pure tail insurance for the unseen final
+window and costs nothing when it does not fire.
+
+## Bookkeeping
+
+The bot mirrors the replay's integer ledger exactly (pBTC and 10^-12 units,
+BigInt arithmetic): orders fill at the next candle's open only when the next
+line closes exactly one step later, buy spend is `floor(E * pct / 100)`, and
+the 0.3% fee is taken from the spend on buys and from the proceeds on sells.
+It is deterministic — no clock, no randomness, no network — so two runs over
+the same candles produce identical decisions.
