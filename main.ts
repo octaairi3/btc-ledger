@@ -12,7 +12,11 @@
 //     8 steps old, or immediately when equity drawdown reaches 7%.
 //   - If no trade has filled by step 200, buy 20% once (the rules require at
 //     least one filled trade to take a prize) and sell it again after 2 steps
-//     unless the trend is up.
+//     unless the trend is up. The fallback counts as done only once its buy
+//     actually fills, so a buy rejected over a candle gap is retried on the
+//     next line instead of leaving the entry with zero trades; and the
+//     2-step fallback exit applies only to that fallback position, never to
+//     a later trend position (which keeps its 8-step minimum hold).
 //
 // The bot keeps an exact integer ledger (pBTC / 10^-12 units, BigInt) mirroring
 // the replay: an order decided on an asset's line fills at that asset's next
@@ -47,6 +51,7 @@ interface Pending {
   side: 'buy' | 'sell';
   t: number; // close time of the line the order was decided on
   amt: bigint; // buy: pBTC spend; sell: quantity in 10^-12 units
+  fallback: boolean; // this order is the one-trade fallback buy
 }
 
 interface AssetState {
@@ -63,7 +68,8 @@ const assets = new Map<string, AssetState>();
 let btc = START_BTC;
 let peak = START_BTC;
 let trades = 0; // filled trades
-let fallbackDone = false;
+let fallbackDone = false; // the fallback buy has filled
+let fallbackAsset: string | null = null; // asset holding the fallback position
 let step = -1; // global step index (distinct close times seen)
 let lastT: number | null = null;
 
@@ -161,12 +167,17 @@ function decide(line: string): object {
           a.qty += q;
           a.held = true;
           trades += 1;
+          if (a.pending.fallback) {
+            fallbackDone = true;
+            fallbackAsset = asset;
+          }
         }
       } else {
         btc += afterFee(value(a.pending.amt, o));
         a.qty -= a.pending.amt;
         a.held = false;
         trades += 1;
+        if (fallbackAsset === asset) fallbackAsset = null;
       }
     }
     a.pending = null;
@@ -192,18 +203,18 @@ function decide(line: string): object {
     let q = (want * QTY_SCALE) / kClose;
     if (q > a.qty) q = a.qty;
     if (q <= 0n) return HOLD;
-    a.pending = { side: 'sell', t: tt, amt: q };
+    a.pending = { side: 'sell', t: tt, amt: q, fallback: false };
     return { action: 'sell', pct: 100 };
   };
 
-  const placeBuy = (pct: number): object => {
+  const placeBuy = (pct: number, fallback = false): object => {
     const want = (e * BigInt(pct)) / 100n;
     let waiting = 0n;
     for (const other of assets.values()) {
       if (other.pending !== null && other.pending.side === 'buy') waiting += other.pending.amt;
     }
     if (want > btc - waiting || want <= 0n) return HOLD;
-    a.pending = { side: 'buy', t: tt, amt: want };
+    a.pending = { side: 'buy', t: tt, amt: want, fallback };
     a.since = step;
     return { action: 'buy', pct };
   };
@@ -218,12 +229,15 @@ function decide(line: string): object {
     if (exposure(e) >= EXP_CAP) return HOLD;
     return placeBuy(BUY_PCT);
   }
-  // One-trade fallback: a prize requires at least one filled trade.
+  // One-trade fallback: a prize requires at least one filled trade. It is
+  // done only when the buy fills; a buy rejected over a gap leaves
+  // fallbackDone false, so the next line retries it.
   if (!fallbackDone && trades === 0 && step >= FALLBACK_STEP && !a.held) {
-    fallbackDone = true;
-    return placeBuy(FALLBACK_PCT);
+    return placeBuy(FALLBACK_PCT, true);
   }
-  if (fallbackDone && a.held && trades >= 1 && step - a.since >= 2 && !up) {
+  // The 2-step exit belongs to the fallback position alone; a trend
+  // position opened later keeps its minimum hold above.
+  if (fallbackAsset === asset && a.held && step - a.since >= 2 && !up) {
     return placeSell();
   }
   return HOLD;

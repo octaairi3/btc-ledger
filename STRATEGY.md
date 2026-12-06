@@ -14,9 +14,12 @@ for robustness across regimes rather than for the best practice-window score.
 - **Exit** the whole position when EMA8 < EMA48 x 0.996 and the position is at
   least 8 steps old (the minimum hold stops fee churn in sideways chop), or
   immediately when equity drawdown reaches 7%.
-- **One-trade fallback:** if nothing has filled by step 200, buy 20% once and
+- **One-trade fallback:** if nothing has filled by step 200, buy 20% and
   sell it again after 2 steps unless the trend is up — the rules require at
-  least one filled trade to take a prize.
+  least one filled trade to take a prize. The fallback counts as done only
+  once its buy fills, so a buy rejected over a candle gap is retried on the
+  next line; its 2-step exit applies only to that position, never to a
+  later trend position.
 
 ## Why these parameters
 
