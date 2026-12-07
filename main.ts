@@ -1,15 +1,16 @@
 // BTC Ledger entry: slow dual-EMA trend with hysteresis band, per-asset sizing,
 // total-exposure cap, soft drawdown guard, and a one-trade fallback.
 //
-// Strategy (parameters chosen from a 63-configuration robustness sweep over the
-// practice window, its halves/quarters, and a time-reversed downtrend proxy;
+// Strategy (parameters chosen from robustness sweeps over the practice window, its
+// halves, a time-reversed and a trend-flipped proxy, and 18 joint
+// block-bootstrap synthetic regimes;
 // see STRATEGY.md):
-//   - Per asset, EMA(8) vs EMA(48) on 15-minute closes quoted in BTC.
-//   - Enter long (buy 25% of total holdings) when EMA8 > EMA48 * 1.004, after a
-//     48-step warmup, only while total exposure is under 70% of equity and the
-//     equity drawdown from its peak is under 4%.
-//   - Exit (sell 100%) when EMA8 < EMA48 * 0.996 and the position is at least
-//     8 steps old, or immediately when equity drawdown reaches 7%.
+//   - Per asset, EMA(8) vs EMA(64) on 15-minute closes quoted in BTC.
+//   - Enter long (buy 25% of total holdings) when EMA8 > EMA64 * 1.004, after a
+//     64-step warmup, only while total exposure is under 70% of equity and the
+//     equity drawdown from its peak is under 3%.
+//   - Exit (sell 100%) when EMA8 < EMA64 * 0.996 and the position is at least
+//     8 steps old, or immediately when equity drawdown reaches 5%.
 //   - If no trade has filled by step 200, buy 20% once (the rules require at
 //     least one filled trade to take a prize) and sell it again after 2 steps
 //     unless the trend is up. The fallback counts as done only once its buy
@@ -35,13 +36,13 @@ const QTY_SCALE = 1_000_000_000_000n; // quantities counted in 10^-12 units
 const START_BTC = 1_000_000_000_000n; // 1 BTC in pBTC
 
 const FAST = 8;
-const SLOW = 48;
+const SLOW = 64;
 const BAND = 0.004;
 const BUY_PCT = 25;
 const MIN_HOLD = 8;
 const EXP_CAP = 0.7;
-const DD_PAUSE = 0.04;
-const DD_EXIT = 0.07;
+const DD_PAUSE = 0.03;
+const DD_EXIT = 0.05;
 const FALLBACK_STEP = 200;
 const FALLBACK_PCT = 20;
 
