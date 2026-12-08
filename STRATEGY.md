@@ -47,3 +47,28 @@ line closes exactly one step later, buy spend is `floor(E * pct / 100)`, and
 the 0.3% fee is taken from the spend on buys and from the proceeds on sells.
 It is deterministic — no clock, no randomness, no network — so two runs over
 the same candles produce identical decisions.
+
+## v3 (2026-12-09): trend-gated mean reversion
+
+The optional causal-family test from the 7 Dec hold decision: short-horizon
+mean reversion on the BTC-quoted ratio, gated by the standing EMA8/EMA64
+uptrend (buy a >=0.6% dip below EMA16 only while EMA8 > EMA64*1.004; exit
+when the close reverts to EMA16 or the trend turns down; 35% sizing, 4-step
+minimum hold, same 70% exposure cap and 3%/5% drawdown guard). Same
+8-window protocol (full, halves, quarters, time-reversed) plus trend-flip
+and 18 joint block-bootstrap regimes, same engine that reproduces the
+standing bot's practice score exactly:
+
+| bot | full | reversed | flip | min-half | synth mean / p10 |
+|---|---|---|---|---|---|
+| standing f8/s64 trend | 1.0173 | 0.9715 | 0.9440 | 0.9806 | 0.895 / 0.864 |
+| v3 trend-gated MR | 1.0148 | 0.9946 | 0.9916 | 0.9989 | 0.974 / 0.927 |
+
+v3 passes the hold decision's resubmit gates (reversed >= 0.985, min-half
+>= 0.981, practice full >= 1.013) and beats the standing bot on every
+worst-window measure; a 27-variant perturbation sweep around it keeps
+reversed >= 0.992 and min-half >= 0.984 throughout. Pure (ungated) mean
+reversion failed the gates (full <= 0.997). Practice full is not the
+objective — the dev leaderboard's top is hindsight-fitted to this window —
+the final window is future streaming candles, where the worst-window
+profile is what transfers.

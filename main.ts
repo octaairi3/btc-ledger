@@ -1,16 +1,23 @@
-// BTC Ledger entry: slow dual-EMA trend with hysteresis band, per-asset sizing,
-// total-exposure cap, soft drawdown guard, and a one-trade fallback.
+// BTC Ledger entry: trend-gated short-horizon mean reversion with per-asset
+// sizing, total-exposure cap, soft drawdown guard, and a one-trade fallback.
 //
 // Strategy (parameters chosen from robustness sweeps over the practice window, its
-// halves, a time-reversed and a trend-flipped proxy, and 18 joint
-// block-bootstrap synthetic regimes;
-// see STRATEGY.md):
-//   - Per asset, EMA(8) vs EMA(64) on 15-minute closes quoted in BTC.
-//   - Enter long (buy 25% of total holdings) when EMA8 > EMA64 * 1.004, after a
-//     64-step warmup, only while total exposure is under 70% of equity and the
-//     equity drawdown from its peak is under 3%.
-//   - Exit (sell 100%) when EMA8 < EMA64 * 0.996 and the position is at least
-//     8 steps old, or immediately when equity drawdown reaches 5%.
+// halves and quarters, a time-reversed and a trend-flipped proxy, and 18 joint
+// block-bootstrap synthetic regimes; see STRATEGY.md):
+//   - Per asset, EMA(8) vs EMA(64) trend on 15-minute closes quoted in BTC,
+//     plus an EMA(16) mean-reversion reference on the same closes.
+//   - Enter long (buy 35% of total holdings) only inside an uptrend
+//     (EMA8 > EMA64 * 1.004) when the close dips at least 0.6% below its
+//     EMA(16), after a 64-step warmup, only while total exposure is under
+//     70% of equity and the equity drawdown from its peak is under 3%.
+//     Buying dips inside a confirmed uptrend instead of chasing the trend
+//     cross keeps the worst-window profile far above the plain trend bot
+//     (reversed 0.995 vs 0.972, min-half 0.999 vs 0.981, synthetic-regime
+//     mean 0.974 vs 0.895 on the same protocol).
+//   - Exit (sell 100%) when the dip has reverted (close back at or above
+//     EMA(16)) or the trend turns down (EMA8 < EMA64 * 0.996), once the
+//     position is at least 4 steps old, or immediately when equity
+//     drawdown reaches 5%.
 //   - If no trade has filled by step 200, buy 20% once (the rules require at
 //     least one filled trade to take a prize) and sell it again after 2 steps
 //     unless the trend is up. The fallback counts as done only once its buy
@@ -38,8 +45,10 @@ const START_BTC = 1_000_000_000_000n; // 1 BTC in pBTC
 const FAST = 8;
 const SLOW = 64;
 const BAND = 0.004;
-const BUY_PCT = 25;
-const MIN_HOLD = 8;
+const MR_N = 16; // mean-reversion reference EMA
+const MR_ENTRY = 0.006; // buy when close <= EMA(MR_N) * (1 - MR_ENTRY) in an uptrend
+const BUY_PCT = 35;
+const MIN_HOLD = 4;
 const EXP_CAP = 0.7;
 const DD_PAUSE = 0.03;
 const DD_EXIT = 0.05;
@@ -58,6 +67,7 @@ interface Pending {
 interface AssetState {
   emaFast: number | null;
   emaSlow: number | null;
+  emaMr: number | null;
   qty: bigint; // held quantity, 10^-12 units
   latest: bigint; // latest close, pBTC per whole unit
   held: boolean; // a position is open (set/cleared by fills)
@@ -147,6 +157,7 @@ function decide(line: string): object {
       (a = {
         emaFast: null,
         emaSlow: null,
+        emaMr: null,
         qty: 0n,
         latest: 0n,
         held: false,
@@ -189,8 +200,10 @@ function decide(line: string): object {
   const cf = Number(kClose);
   const alphaF = 2 / (FAST + 1);
   const alphaS = 2 / (SLOW + 1);
+  const alphaM = 2 / (MR_N + 1);
   a.emaFast = a.emaFast === null ? cf : a.emaFast + alphaF * (cf - a.emaFast);
   a.emaSlow = a.emaSlow === null ? cf : a.emaSlow + alphaS * (cf - a.emaSlow);
+  a.emaMr = a.emaMr === null ? cf : a.emaMr + alphaM * (cf - a.emaMr);
 
   const e = equity();
   if (e > peak) peak = e;
@@ -198,6 +211,7 @@ function decide(line: string): object {
 
   const up = a.emaFast > a.emaSlow * (1 + BAND);
   const dn = a.emaFast < a.emaSlow * (1 - BAND);
+  const dev = cf / a.emaMr - 1; // deviation of the close from its EMA(16)
 
   const placeSell = (): object => {
     const want = e; // sell 100%
@@ -222,10 +236,12 @@ function decide(line: string): object {
 
   // Hard drawdown exit first: protect the score's drawdown term.
   if (a.held && dd >= DD_EXIT) return placeSell();
-  // Trend exit, respecting the minimum hold so chop cannot churn fees.
-  if (a.held && dn && step - a.since >= MIN_HOLD) return placeSell();
-  // Trend entry after warmup, gated by the drawdown pause and exposure cap.
-  if (!a.held && up && step >= SLOW) {
+  // Exit once the dip has reverted to the mean or the trend turns down,
+  // respecting the minimum hold so chop cannot churn fees.
+  if (a.held && (dn || dev >= 0) && step - a.since >= MIN_HOLD) return placeSell();
+  // Dip entry inside a confirmed uptrend after warmup, gated by the
+  // drawdown pause and exposure cap.
+  if (!a.held && up && dev <= -MR_ENTRY && step >= SLOW) {
     if (dd >= DD_PAUSE) return HOLD;
     if (exposure(e) >= EXP_CAP) return HOLD;
     return placeBuy(BUY_PCT);
